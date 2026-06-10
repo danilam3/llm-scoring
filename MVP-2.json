@@ -1,0 +1,232 @@
+{
+  "name": "MVP",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "recommend-tender",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*",
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "POST, OPTIONS"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -800,
+        144
+      ],
+      "id": "2a107a43-0980-43b6-9ff2-a50b567b8292",
+      "name": "Webhook",
+      "webhookId": "23489265-06f6-4273-991a-b5c1894b9220"
+    },
+    {
+      "parameters": {
+        "url": "https://tjjcjbxcouztujvcojme.supabase.co/rest/v1/mvp_csv?select=*",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "sb_publishable_Lzlhjvo4yvKHm-0jlTm7cA_FO32weJf"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -528,
+        96
+      ],
+      "id": "3927a7a4-e6c8-42e0-8b3e-2df1e59b0e2d",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Получаем текст тендера из Webhook (через $('Webhook'))\nconst webhookData = $('Webhook').first().json;\nconst tenderText = webhookData.body?.text || webhookData.body?.description || JSON.stringify(webhookData.body);\n\n// Получаем всех поставщиков из HTTP Request\nconst suppliers = $input.all();\nlet supplierText = '';\n\nsuppliers.forEach(s => {\n  const d = s.json;\n  supplierText += `ID: ${d.id || 'N/A'}\nНазвание: ${d.name || 'N/A'}\nОписание: ${d.description || 'N/A'}\nКатегория: ${d.category || 'N/A'}\nРегион: ${d.region || 'N/A'}\nПрошлые контракты: ${d.past_contracts || 'N/A'}\n\n`;\n});\n\nreturn [{\n  json: {\n    tenderText: tenderText,\n    supplierList: supplierText,\n    supplierCount: suppliers.length\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -320,
+        128
+      ],
+      "id": "173b326b-8c75-42c6-ba84-cefa5d7e0ec0",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Ты — эксперт по тендерным закупкам. Поступил новый тендер:\n{{ $json.tenderText }}\n\nВот список поставщиков (всего {{ $json.supplierCount }}):\n{{ $json.supplierList }}\n\nВыбери ТОП-3 наиболее подходящих поставщика для этого тендера. Учитывай описание, категорию, регион и прошлые контракты.\n\nЕсли ни один поставщик не подходит — верни пустой массив [].\n\n**ВАЖНО**: Ответ должен быть ТОЛЬКО в виде JSON-массива, без каких-либо пояснений, вступительных фраз, markdown, обрамлений (например, ```json) и лишних пробелов.\n\nФормат:\n[\n  {\n    \"id\": число,\n    \"name\": \"название\",\n    \"match_score\": число от 0 до 1,\n    \"reason\": \"краткое обоснование на русском языке\"\n  }\n]",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        0,
+        0
+      ],
+      "id": "d367ac69-c76d-4b6e-8a93-a621ed74d990",
+      "name": "AI Agent1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatMistralCloud",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        240
+      ],
+      "id": "e46b8c38-a605-45c9-911e-b2536c69a7cc",
+      "name": "Mistral Cloud Chat Model1",
+      "credentials": {
+        "mistralCloudApi": {
+          "id": "kukYab9hEq3YOxW4",
+          "name": "Mistral Cloud account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI response with robust cleaning\nconst raw = $input.first().json.output || $input.first().json.response || $input.first().json.text || '';\nlet cleaned = raw;\n\n// Удалить markdown обрамление если есть\ncleaned = cleaned.replace(/```json\\s*/gi, '').replace(/```\\s*/g, '');\n\n// Извлечь JSON-массив\nconst firstBracket = cleaned.indexOf('[');\nconst lastBracket = cleaned.lastIndexOf(']');\n\nif (firstBracket !== -1 && lastBracket !== -1) {\n  cleaned = cleaned.substring(firstBracket, lastBracket + 1);\n} else {\n  // Если нет массива — вернуть пустой результат\n  return [{ json: { recommendations: [], message: 'Подходящие поставщики не найдены' } }];\n}\n\ntry {\n  const recommendations = JSON.parse(cleaned);\n  \n  if (!Array.isArray(recommendations) || recommendations.length === 0) {\n    return [{ json: { recommendations: [], message: 'Подходящие поставщики не найдены' } }];\n  }\n  \n  // Валидация и нормализация каждой рекомендации\n  const validated = recommendations.map(r => ({\n    id: r.id || 0,\n    name: r.name || 'Неизвестно',\n    match_score: Math.min(1, Math.max(0, parseFloat(r.match_score) || 0)),\n    reason: r.reason || 'Без обоснования'\n  }));\n  \n  return [{ json: { recommendations: validated } }];\n} catch (e) {\n  return [{ json: { recommendations: [], message: 'Ошибка обработки ответа AI', error: e.message, raw: cleaned } }];\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        256
+      ],
+      "id": "0a202d7e-3310-4c2e-a041-ca208346407e",
+      "name": "Code in JavaScript2"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        592,
+        240
+      ],
+      "id": "856d6229-a3d9-4159-930c-80f863e6d31a",
+      "name": "Respond to Webhook1"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mistral Cloud Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript2": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "3f12c9a7-6ac5-44fc-ba85-018ebedf946b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ed624f30654cf2e1009fcdb6d8e05a48381f7d3c0b44599c4d2352ebbe44d21f"
+  },
+  "id": "dOlU1zLTRdXskPwm",
+  "tags": []
+}
